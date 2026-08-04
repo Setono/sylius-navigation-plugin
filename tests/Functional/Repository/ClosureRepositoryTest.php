@@ -5,10 +5,17 @@ declare(strict_types=1);
 namespace Setono\SyliusNavigationPlugin\Tests\Functional\Repository;
 
 use Doctrine\ORM\EntityManagerInterface;
+use Doctrine\ORM\PersistentCollection;
+use Doctrine\Persistence\Proxy;
 use Setono\SyliusNavigationPlugin\Model\ClosureInterface;
 use Setono\SyliusNavigationPlugin\Model\ItemInterface;
 use Setono\SyliusNavigationPlugin\Model\NavigationInterface;
+use Setono\SyliusNavigationPlugin\Model\TaxonItemInterface;
 use Setono\SyliusNavigationPlugin\Repository\ClosureRepositoryInterface;
+use Sylius\Component\Channel\Model\ChannelInterface;
+use Sylius\Component\Currency\Model\CurrencyInterface;
+use Sylius\Component\Locale\Model\LocaleInterface;
+use Sylius\Component\Taxonomy\Model\TaxonInterface;
 use Symfony\Bundle\FrameworkBundle\Test\KernelTestCase;
 
 final class ClosureRepositoryTest extends KernelTestCase
@@ -133,6 +140,57 @@ final class ClosureRepositoryTest extends KernelTestCase
     /**
      * @test
      */
+    public function it_preloads_item_associations_when_finding_by_navigation(): void
+    {
+        $locale = $this->createLocale('en_US');
+        $currency = $this->createCurrency('USD');
+        $channel = $this->createChannel('preload_channel', $locale, $currency);
+        $taxon = $this->createTaxon('preload-taxon');
+        $navigation = $this->createNavigation('preload_navigation');
+        $item = $this->createTaxonItem($navigation, $taxon, $channel, 'Preload label');
+
+        $this->createClosure($item, $item, 0);
+        $this->entityManager->flush();
+
+        // Clear the identity map so all associations start unhydrated.
+        $this->entityManager->clear();
+
+        /** @var NavigationInterface $reloadedNavigation */
+        $reloadedNavigation = $this->entityManager->find($navigation::class, $navigation->getId());
+
+        $closures = $this->closureRepository->findByNavigation($reloadedNavigation);
+        self::assertCount(1, $closures);
+
+        $descendant = $closures[0]->getDescendant();
+        self::assertInstanceOf(TaxonItemInterface::class, $descendant);
+        self::assertTrue(
+            !$descendant instanceof Proxy || $descendant->__isInitialized(),
+            'Descendant Item should be fully hydrated, not a lazy proxy.',
+        );
+
+        $translations = $descendant->getTranslations();
+        self::assertInstanceOf(PersistentCollection::class, $translations);
+        self::assertTrue($translations->isInitialized(), 'Item translations should be preloaded.');
+
+        $channels = $descendant->getChannels();
+        self::assertInstanceOf(PersistentCollection::class, $channels);
+        self::assertTrue($channels->isInitialized(), 'Item channels should be preloaded.');
+
+        $descendantTaxon = $descendant->getTaxon();
+        self::assertNotNull($descendantTaxon);
+        self::assertTrue(
+            !$descendantTaxon instanceof Proxy || $descendantTaxon->__isInitialized(),
+            'TaxonItem taxon should be preloaded.',
+        );
+
+        $taxonTranslations = $descendantTaxon->getTranslations();
+        self::assertInstanceOf(PersistentCollection::class, $taxonTranslations);
+        self::assertTrue($taxonTranslations->isInitialized(), 'Taxon translations should be preloaded.');
+    }
+
+    /**
+     * @test
+     */
     public function it_finds_root_items_for_navigation(): void
     {
         $navigation = $this->createNavigation('root_items');
@@ -239,5 +297,81 @@ final class ClosureRepositoryTest extends KernelTestCase
         $this->entityManager->persist($closure);
 
         return $closure;
+    }
+
+    private function createLocale(string $code): LocaleInterface
+    {
+        /** @var LocaleInterface $locale */
+        $locale = self::getContainer()->get('sylius.factory.locale')->createNew();
+        $locale->setCode($code);
+
+        $this->entityManager->persist($locale);
+        $this->entityManager->flush();
+
+        return $locale;
+    }
+
+    private function createCurrency(string $code): CurrencyInterface
+    {
+        /** @var CurrencyInterface $currency */
+        $currency = self::getContainer()->get('sylius.factory.currency')->createNew();
+        $currency->setCode($code);
+
+        $this->entityManager->persist($currency);
+        $this->entityManager->flush();
+
+        return $currency;
+    }
+
+    private function createChannel(string $code, LocaleInterface $locale, CurrencyInterface $currency): ChannelInterface
+    {
+        /** @var ChannelInterface $channel */
+        $channel = self::getContainer()->get('sylius.factory.channel')->createNew();
+        $channel->setCode($code);
+        $channel->setName($code);
+        $channel->setDefaultLocale($locale);
+        $channel->setBaseCurrency($currency);
+
+        $this->entityManager->persist($channel);
+        $this->entityManager->flush();
+
+        return $channel;
+    }
+
+    private function createTaxon(string $code): TaxonInterface
+    {
+        /** @var TaxonInterface $taxon */
+        $taxon = self::getContainer()->get('sylius.factory.taxon')->createNew();
+        $taxon->setCode($code);
+        $taxon->setCurrentLocale('en_US');
+        $taxon->setFallbackLocale('en_US');
+        $taxon->setName(ucfirst($code));
+        $taxon->setSlug($code);
+
+        $this->entityManager->persist($taxon);
+        $this->entityManager->flush();
+
+        return $taxon;
+    }
+
+    private function createTaxonItem(
+        NavigationInterface $navigation,
+        TaxonInterface $taxon,
+        ChannelInterface $channel,
+        string $label,
+    ): TaxonItemInterface {
+        /** @var TaxonItemInterface $item */
+        $item = self::getContainer()->get('setono_sylius_navigation.factory.taxon_item')->createNew();
+        $item->setCurrentLocale('en_US');
+        $item->setFallbackLocale('en_US');
+        $item->setNavigation($navigation);
+        $item->setTaxon($taxon);
+        $item->addChannel($channel);
+        $item->setLabel($label);
+
+        $this->entityManager->persist($item);
+        $this->entityManager->flush();
+
+        return $item;
     }
 }

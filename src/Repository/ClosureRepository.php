@@ -7,6 +7,7 @@ namespace Setono\SyliusNavigationPlugin\Repository;
 use Setono\SyliusNavigationPlugin\Model\ClosureInterface;
 use Setono\SyliusNavigationPlugin\Model\ItemInterface;
 use Setono\SyliusNavigationPlugin\Model\NavigationInterface;
+use Setono\SyliusNavigationPlugin\Model\TaxonItemInterface;
 use Sylius\Bundle\ResourceBundle\Doctrine\ORM\EntityRepository;
 use Webmozart\Assert\Assert;
 
@@ -47,8 +48,14 @@ class ClosureRepository extends EntityRepository implements ClosureRepositoryInt
 
     public function findByNavigation(NavigationInterface $navigation): array
     {
+        // Fetch closures with descendant and ancestor items in a single query.
+        // Without this, both GraphBuilder and rendering templates trigger
+        // per-item lazy loads on getDescendant()/getAncestor() and the item's
+        // associations, causing severe N+1 (thousands of queries for large menus).
         $qb = $this->createQueryBuilder('o')
+            ->addSelect('item', 'ancestor')
             ->join('o.descendant', 'item')
+            ->join('o.ancestor', 'ancestor')
             ->andWhere('item.navigation = :navigation')
             ->setParameter('navigation', $navigation)
         ;
@@ -58,6 +65,58 @@ class ClosureRepository extends EntityRepository implements ClosureRepositoryInt
         Assert::isArray($objs);
         Assert::isList($objs);
         Assert::allIsInstanceOf($objs, ClosureInterface::class);
+
+        if ([] === $objs) {
+            return $objs;
+        }
+
+        $itemIds = [];
+        foreach ($objs as $closure) {
+            $descendant = $closure->getDescendant();
+            if (null !== $descendant) {
+                $itemIds[(int) $descendant->getId()] = true;
+            }
+        }
+        $itemIds = array_keys($itemIds);
+
+        // Preload the item translations. Each preload runs as a separate query
+        // to avoid a cartesian product with the closures × item.translations join.
+        // The results attach to the already-hydrated Item instances via the
+        // Doctrine identity map, so no return value is needed.
+        $this->_em->createQueryBuilder()
+            ->select('item', 'trans')
+            ->from(ItemInterface::class, 'item')
+            ->leftJoin('item.translations', 'trans')
+            ->where('item.id IN (:ids)')
+            ->setParameter('ids', $itemIds)
+            ->getQuery()
+            ->getResult()
+        ;
+
+        // Preload the channels collection.
+        $this->_em->createQueryBuilder()
+            ->select('item', 'ch')
+            ->from(ItemInterface::class, 'item')
+            ->leftJoin('item.channels', 'ch')
+            ->where('item.id IN (:ids)')
+            ->setParameter('ids', $itemIds)
+            ->getQuery()
+            ->getResult()
+        ;
+
+        // Preload the taxon and taxon translations for TaxonItem descendants.
+        // Filtering on TaxonItemInterface restricts the result to the
+        // discriminator subclass rows on the single-table inheritance.
+        $this->_em->createQueryBuilder()
+            ->select('taxonItem', 'taxon', 'taxonTrans')
+            ->from(TaxonItemInterface::class, 'taxonItem')
+            ->leftJoin('taxonItem.taxon', 'taxon')
+            ->leftJoin('taxon.translations', 'taxonTrans')
+            ->where('taxonItem.id IN (:ids)')
+            ->setParameter('ids', $itemIds)
+            ->getQuery()
+            ->getResult()
+        ;
 
         return $objs;
     }
