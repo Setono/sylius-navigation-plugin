@@ -23,6 +23,12 @@ final class SetonoSyliusNavigationExtension extends AbstractResourceExtension im
 
         $this->registerResources('setono_sylius_navigation', SyliusResourceBundle::DRIVER_DOCTRINE_ORM, $config['resources'], $container);
 
+        // The closure repository queries items and taxon items directly, hence it needs the configured model classes
+        $container->getDefinition('setono_sylius_navigation.repository.closure')
+            ->addArgument('%setono_sylius_navigation.model.item.class%')
+            ->addArgument('%setono_sylius_navigation.model.taxon_item.class%')
+        ;
+
         // Set cache parameters
         $cacheEnabled = $config['cache']['enabled'] ?? !$container->getParameter('kernel.debug');
         $container->setParameter('setono_sylius_navigation.cache.enabled', $cacheEnabled);

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Setono\SyliusNavigationPlugin\Repository;
 
+use Doctrine\ORM\EntityManagerInterface;
+use Doctrine\ORM\Mapping\ClassMetadata;
 use Setono\SyliusNavigationPlugin\Model\ClosureInterface;
 use Setono\SyliusNavigationPlugin\Model\ItemInterface;
 use Setono\SyliusNavigationPlugin\Model\NavigationInterface;
@@ -13,6 +15,19 @@ use Webmozart\Assert\Assert;
 
 class ClosureRepository extends EntityRepository implements ClosureRepositoryInterface
 {
+    /**
+     * @param class-string<ItemInterface> $itemClass
+     * @param class-string<TaxonItemInterface> $taxonItemClass
+     */
+    public function __construct(
+        EntityManagerInterface $entityManager,
+        ClassMetadata $class,
+        private readonly string $itemClass,
+        private readonly string $taxonItemClass,
+    ) {
+        parent::__construct($entityManager, $class);
+    }
+
     public function findAncestors(ItemInterface $item): array
     {
         $qb = $this->createQueryBuilder('c')
@@ -85,7 +100,7 @@ class ClosureRepository extends EntityRepository implements ClosureRepositoryInt
         // Doctrine identity map, so no return value is needed.
         $this->_em->createQueryBuilder()
             ->select('item', 'trans')
-            ->from(ItemInterface::class, 'item')
+            ->from($this->itemClass, 'item')
             ->leftJoin('item.translations', 'trans')
             ->where('item.id IN (:ids)')
             ->setParameter('ids', $itemIds)
@@ -96,7 +111,7 @@ class ClosureRepository extends EntityRepository implements ClosureRepositoryInt
         // Preload the channels collection.
         $this->_em->createQueryBuilder()
             ->select('item', 'ch')
-            ->from(ItemInterface::class, 'item')
+            ->from($this->itemClass, 'item')
             ->leftJoin('item.channels', 'ch')
             ->where('item.id IN (:ids)')
             ->setParameter('ids', $itemIds)
@@ -109,7 +124,7 @@ class ClosureRepository extends EntityRepository implements ClosureRepositoryInt
         // discriminator subclass rows on the single-table inheritance.
         $this->_em->createQueryBuilder()
             ->select('taxonItem', 'taxon', 'taxonTrans')
-            ->from(TaxonItemInterface::class, 'taxonItem')
+            ->from($this->taxonItemClass, 'taxonItem')
             ->leftJoin('taxonItem.taxon', 'taxon')
             ->leftJoin('taxon.translations', 'taxonTrans')
             ->where('taxonItem.id IN (:ids)')
@@ -126,7 +141,7 @@ class ClosureRepository extends EntityRepository implements ClosureRepositoryInt
         // Find items where depth = 0 (self-reference only) and they don't have any ancestors with depth > 0
         $qb = $this->_em->createQueryBuilder();
         $qb->select('DISTINCT item')
-            ->from(ItemInterface::class, 'item')
+            ->from($this->itemClass, 'item')
             ->leftJoin($this->getClassName(), 'c', 'WITH', 'c.descendant = item AND c.depth > 0')
             ->where('item.navigation = :navigation')
             ->andWhere('c.id IS NULL')
@@ -147,7 +162,7 @@ class ClosureRepository extends EntityRepository implements ClosureRepositoryInt
     {
         $qb = $this->_em->createQueryBuilder();
         $qb->select('item')
-            ->from(ItemInterface::class, 'item')
+            ->from($this->itemClass, 'item')
             ->join($this->getClassName(), 'c', 'WITH', 'c.descendant = item')
             ->where('c.ancestor = :parent')
             ->andWhere('c.depth = 1')
